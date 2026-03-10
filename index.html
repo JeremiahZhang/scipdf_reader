@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF 学术文献解析引擎 (Multi-Model)</title>
+    <!-- PDF.js for extraction -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- Marked.js for robust Markdown AST parsing -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- html2pdf.js for client-side PDF generation (新增依赖) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <style>
+        :root {
+            --primary-color: #4a5568;
+            --secondary-color: #2b6cb0;
+            --accent-color: #3182ce;
+            --bg-gradient: linear-gradient(135deg, #e2e8f0 0%, #cbd5e0 100%);
+            --card-bg: #ffffff;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg-gradient);
+            min-height: 100vh;
+            padding: 2vh 2vw;
+            color: #2d3748;
+        }
+
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            background: var(--card-bg);
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            overflow: hidden;
+        }
+
+        .header {
+            background: #1a202c;
+            color: white;
+            padding: 24px;
+            text-align: center;
+            border-bottom: 4px solid var(--secondary-color);
+        }
+
+        .header h1 { font-size: 2em; margin-bottom: 8px; font-weight: 600; }
+        .header p { font-size: 1em; color: #a0aec0; }
+
+        .content { padding: 32px; }
+
+        /* API 配置区 */
+        .config-grid {
+            display: grid;
+            grid-template-columns: 1fr 2fr;
+            gap: 16px;
+            background: #f7fafc;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            border-left: 4px solid var(--secondary-color);
+        }
+
+        .input-group { display: flex; flex-direction: column; gap: 8px; }
+        .input-group label { font-weight: 600; font-size: 0.9em; color: #4a5568; }
+        
+        .form-control {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e0;
+            border-radius: 6px;
+            font-size: 14px;
+            background: white;
+            transition: border-color 0.2s;
+        }
+        .form-control:focus { outline: none; border-color: var(--secondary-color); }
+
+        /* 上传区 */
+        .upload-section {
+            border: 2px dashed #a0aec0;
+            border-radius: 8px;
+            padding: 32px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s;
+            background: #f8fafc;
+            margin-bottom: 24px;
+        }
+        .upload-section:hover, .upload-section.dragging {
+            border-color: var(--secondary-color);
+            background: #ebf8ff;
+        }
+        .upload-icon { font-size: 48px; margin-bottom: 16px; }
+        #fileInput { display: none; }
+
+        /* 风格矩阵 */
+        .style-matrix { margin-bottom: 24px; }
+        .style-matrix h3 { margin-bottom: 16px; font-size: 1.1em; color: #2d3748; }
+        .style-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+        
+        .style-card {
+            padding: 16px;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-align: left;
+            background: white;
+        }
+        .style-card.active {
+            border-color: var(--secondary-color);
+            background: #ebf8ff;
+            box-shadow: 0 0 0 1px var(--secondary-color);
+        }
+        .style-card .title { font-weight: bold; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+        .style-card .desc { font-size: 0.85em; color: #718096; }
+
+        /* 操作面板 */
+        .action-panel { margin-top: 24px; }
+        .btn-generate {
+            width: 100%;
+            padding: 16px;
+            background: var(--secondary-color);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1.1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn-generate:hover:not(:disabled) { background: var(--accent-color); }
+        .btn-generate:disabled { background: #a0aec0; cursor: not-allowed; }
+
+        /* 结果展示区 */
+        .result-container {
+            margin-top: 32px;
+            display: none;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 24px;
+        }
+        .markdown-body {
+            font-size: 15px;
+            line-height: 1.7;
+            color: #2d3748;
+        }
+        .markdown-body h1, .markdown-body h2, .markdown-body h3 {
+            margin-top: 24px; margin-bottom: 12px; color: #1a202c; font-weight: 600;
+        }
+        .markdown-body h2 { border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; }
+        .markdown-body p { margin-bottom: 16px; }
+        .markdown-body ul, .markdown-body ol { margin-bottom: 16px; padding-left: 24px; }
+        .markdown-body strong { color: #2b6cb0; }
+        
+        /* 数据序列化/导出面板 (Export Panel) */
+        .export-panel {
+            margin-top: 24px;
+            padding-top: 16px;
+            border-top: 1px solid #e2e8f0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .export-btn {
+            padding: 8px 16px;
+            background: white;
+            border: 1px solid var(--secondary-color);
+            color: var(--secondary-color);
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.9em;
+            font-weight: 500;
+            transition: all 0.2s;
+        }
+        .export-btn:hover {
+            background: var(--secondary-color);
+            color: white;
+        }
+        .export-btn.primary {
+            background: var(--secondary-color);
+            color: white;
+        }
+        .export-btn.primary:hover {
+            background: var(--accent-color);
+        }
+        
+        /* 状态与监控 */
+        .status-bar {
+            margin-top: 16px; padding: 12px; border-radius: 6px; font-size: 0.9em; display: none;
+        }
+        .status-info { background: #ebf8ff; color: #2b6cb0; border: 1px solid #bee3f8; }
+        .status-error { background: #fff5f5; color: #c53030; border: 1px solid #fed7d7; }
+        .metrics { font-family: monospace; color: #718096; margin-top: 8px; font-size: 0.85em; }
+
+        .spinner {
+            display: inline-block; width: 16px; height: 16px;
+            border: 2px solid rgba(255,255,255,0.3);
+            border-radius: 50%; border-top-color: #fff;
+            animation: spin 1s ease-in-out infinite;
+            vertical-align: middle; margin-right: 8px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📄 PDF 解析引擎 (文献分析架构)</h1>
+            <p>基于多模态大模型框架的学术文本降维系统</p>
+        </div>
+
+        <div class="content">
+            <!-- 路由与鉴权配置 -->
+            <div class="config-grid">
+                <div class="input-group">
+                    <label>模型提供商与路由 (Provider & Models)</label>
+                    <select id="apiProvider" class="form-control">
+                        <optgroup label="阿里云百炼生态 (Bailian MaaS)">
+                            <option value="bailian">通义千问 Qwen-Max (基准)</option>
+                            <option value="bailian_qwen3.5-flash">Qwen 3.5 Flash</option>
+                            <option value="bailian_qwen3.5-plus">Qwen 3.5 Plus</option>
+                            <option value="bailian_qwen3.5-397b">Qwen 3.5 397B (A17B)</option>
+                            <option value="bailian_glm5">智谱 GLM-5</option>
+                            <option value="bailian_kimi25">月之暗面 Kimi-k2.5</option>
+                            <option value="bailian_ds32">DeepSeek V3.2</option>
+                            <option value="bailian_ds32exp">DeepSeek V3.2 Exp</option>
+                            <option value="bailian_minimax">MiniMax-M2.5</option>
+                        </optgroup>
+                        <optgroup label="国际基础设施 (Global Infrastructure)">
+                            <option value="openai">OpenAI (GPT-4o-mini)</option>
+                            <option value="deepseek">DeepSeek Official (V3-Chat)</option>
+                        </optgroup>
+                    </select>
+                </div>
+                <div class="input-group">
+                    <label>API Key (密钥认证)</label>
+                    <input type="password" id="apiKey" class="form-control" placeholder="输入对应 Provider 的 API Key">
+                </div>
+                <!-- 跨域网关配置层 (新增) -->
+                <div class="input-group" style="grid-column: 1 / -1;">
+                    <label>Base URL (网关/自定义端点) <span style="color:#e53e3e; font-weight:normal;">[跨域或私有部署时修改]</span></label>
+                    <input type="text" id="apiGateway" class="form-control" placeholder="填入 Base URL，例如: https://dashscope.aliyuncs.com/compatible-mode/v1">
+                    <div style="font-size: 0.8em; color: #718096; margin-top: 4px;">
+                        <strong>架构提示 (Architecture Note):</strong> 系统将基于 RESTful 规范自动在此 Base URL 后追加 <code>/chat/completions</code> 路径。如遇 CORS 拦截，请替换为代理的 Base URL。
+                    </div>
+                </div>
+            </div>
+
+            <!-- 数据输入层 -->
+            <div class="upload-section" id="dropZone">
+                <div class="upload-icon">📥</div>
+                <div style="font-size: 1.1em; font-weight: 500; margin-bottom: 8px;">加载 PDF 文献</div>
+                <div style="color: #718096; font-size: 0.9em;" id="fileMeta">点击或拖拽文件至此区域 (最大支持 20MB)</div>
+                <input type="file" id="fileInput" accept="application/pdf" />
+            </div>
+
+            <!-- 范式选择层 -->
+            <div class="style-matrix">
+                <h3>分析范式 (Analysis Paradigm)</h3>
+                <div class="style-options">
+                    <div class="style-card active" data-style="native">
+                        <div class="title">🔬 学术深度解析</div>
+                        <div class="desc">保留术语，拆解方法论与理论共识。</div>
+                    </div>
+                    <div class="style-card" data-style="non-technical">
+                        <div class="title">💡 跨学科降维</div>
+                        <div class="desc">消除过度专业化术语，重构逻辑链。</div>
+                    </div>
+                    <div class="style-card" data-style="feynman">
+                        <div class="title">🎯 费曼技巧</div>
+                        <div class="desc">极简类比，通过常识建立概念锚点。</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 执行引擎 -->
+            <div class="action-panel">
+                <button id="generateBtn" class="btn-generate" disabled>🚀 初始化解析序列</button>
+            </div>
+
+            <!-- 监控与日志 -->
+            <div id="statusBar" class="status-bar"></div>
+
+            <!-- 输出层 -->
+            <div id="resultContainer" class="result-container">
+                <h3 style="margin-bottom: 16px; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px;">
+                    📊 解析结果 (Synthesis Report)
+                </h3>
+                <div id="markdownOutput" class="markdown-body"></div>
+
+                <!-- 多格式导出拓扑 (Multi-format Export Topology) -->
+                <div class="export-panel">
+                    <span style="font-size: 0.9em; color: #4a5568; font-weight: 600;">💾 格式序列化 (Export):</span>
+                    <button class="export-btn primary" onclick="exportDocument('md')">Markdown (.md) [Default]</button>
+                    <button class="export-btn" onclick="exportDocument('txt')">纯文本 (.txt)</button>
+                    <button class="export-btn" onclick="exportDocument('word')">MS Word (.doc)</button>
+                    <button class="export-btn" onclick="exportDocument('pdf')">PDF 文档 (.pdf)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 系统状态与常量 ---
+        const State = {
+            file: null,
+            extractedText: '',
+            provider: 'bailian',
+            paradigm: 'native',
+            rawMarkdown: '' // 注入本体数据源缓存 (Ontological Source Cache)
+        };
+
+        // 核心 API 路由配置 (Polymorphic API Routing)
+        const API_ROUTER = {
+            bailian: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-max' },
+            'bailian_qwen3.5-flash': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.5-flash' },
+            'bailian_qwen3.5-plus': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.5-plus' },
+            'bailian_qwen3.5-397b': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.5-397b-a17b' },
+            'bailian_glm5': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'glm-5' },
+            'bailian_kimi25': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'kimi-k2.5' },
+            'bailian_ds32': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'deepseek-v3.2' },
+            'bailian_ds32exp': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'deepseek-v3.2-exp' },
+            'bailian_minimax': { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'MiniMax-M2.5' },
+            openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+            deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' }
+        };
+
+        // 凭证与鉴权边界映射 (Credential Boundary Mapping)
+        function getCredentialKey(providerId) {
+            // 确保所有百炼生态下的异构模型共享同一个鉴权令牌与网关基址
+            return providerId.startsWith('bailian') ? 'bailian' : providerId;
+        }
+
+        // 理论框架 Prompt 库
+        const PROMPTS = {
+            native: `你是一位严谨的跨学科学者。请对提供的学术文献进行结构化拆解。
+要求：
+1. 【核心命题】提炼研究试图解决的核心争议(doxa vs. heterodoxy)。
+2. 【方法论考据】详细拆解其研究方法、模型参数或实证路径。
+3. 【结论发现】梳理其结论并指出其学术贡献。
+4. 【局限性】客观评估该文献的数据、逻辑或适用范围的局限。
+5. 请在首次出现核心概念时保留英文原词。必须使用 Markdown 格式。`,
+
+            'non-technical': `你是一位高级科学传播专家。请将该学术文献的内容降维为受过良好教育的非本专业人士能读懂的结构化报告。
+要求：
+1. 摒弃晦涩的数学公式或生僻术语，关注“它解决了什么现实问题”。
+2. 解释研究团队是如何证明他们的观点的。
+3. 阐述这一发现对产业界或人类认知的实际价值。
+必须使用 Markdown 格式，并保持逻辑严密。`,
+
+            feynman: `遵循“费曼学习法”的导师。请把这篇复杂的论文解释给中学生听。
+要求：
+1. 使用极其生动、日常的类比来解释论文的核心机制（比如把细胞比作工厂，把算法比作图书馆管理员）。
+2. 提问与回答并进，激发好奇心。
+3. 结构清晰，分层递进，多用要点列表。
+必须使用 Markdown 格式。`
+        };
+
+        // --- DOM 节点 ---
+        const UI = {
+            provider: document.getElementById('apiProvider'),
+            apiKey: document.getElementById('apiKey'),
+            dropZone: document.getElementById('dropZone'),
+            fileInput: document.getElementById('fileInput'),
+            fileMeta: document.getElementById('fileMeta'),
+            styleCards: document.querySelectorAll('.style-card'),
+            btn: document.getElementById('generateBtn'),
+            status: document.getElementById('statusBar'),
+            result: document.getElementById('resultContainer'),
+            output: document.getElementById('markdownOutput'),
+            gateway: document.getElementById('apiGateway')
+        };
+
+        // --- 初始化与事件绑定 ---
+        function init() {
+            // 从 LocalStorage 恢复密钥与偏好
+            UI.provider.value = localStorage.getItem('pref_provider') || 'bailian';
+            const authKey = getCredentialKey(UI.provider.value);
+            UI.apiKey.value = localStorage.getItem('api_key_' + authKey) || '';
+            UI.gateway.value = localStorage.getItem('api_gateway_' + authKey) || API_ROUTER[UI.provider.value].baseUrl;
+            State.provider = UI.provider.value;
+
+            // 监听提供商切换
+            UI.provider.addEventListener('change', (e) => {
+                State.provider = e.target.value;
+                const newAuthKey = getCredentialKey(State.provider);
+                localStorage.setItem('pref_provider', State.provider);
+                UI.apiKey.value = localStorage.getItem('api_key_' + newAuthKey) || '';
+                UI.gateway.value = localStorage.getItem('api_gateway_' + newAuthKey) || API_ROUTER[State.provider].baseUrl;
+                validateState();
+            });
+
+            // 监听密钥与网关输入
+            UI.apiKey.addEventListener('input', (e) => {
+                const currentAuthKey = getCredentialKey(State.provider);
+                localStorage.setItem('api_key_' + currentAuthKey, e.target.value.trim());
+                validateState();
+            });
+            UI.gateway.addEventListener('input', (e) => {
+                const currentAuthKey = getCredentialKey(State.provider);
+                localStorage.setItem('api_gateway_' + currentAuthKey, e.target.value.trim());
+            });
+
+            // 拖拽文件逻辑
+            UI.dropZone.addEventListener('dragover', e => { e.preventDefault(); UI.dropZone.classList.add('dragging'); });
+            UI.dropZone.addEventListener('dragleave', () => UI.dropZone.classList.remove('dragging'));
+            UI.dropZone.addEventListener('drop', e => {
+                e.preventDefault();
+                UI.dropZone.classList.remove('dragging');
+                if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+            });
+            UI.dropZone.addEventListener('click', () => UI.fileInput.click());
+            UI.fileInput.addEventListener('change', e => {
+                if (e.target.files.length) handleFile(e.target.files[0]);
+            });
+
+            // 范式选择逻辑
+            UI.styleCards.forEach(card => {
+                card.addEventListener('click', () => {
+                    UI.styleCards.forEach(c => c.classList.remove('active'));
+                    card.classList.add('active');
+                    State.paradigm = card.dataset.style;
+                });
+            });
+
+            // 执行生成
+            UI.btn.addEventListener('click', executePipeline);
+        }
+
+        // --- 核心业务逻辑 ---
+        async function handleFile(file) {
+            if (file.type !== 'application/pdf') {
+                showStatus('验证失败：目标文件不是标准 PDF 格式 (Error: Invalid MIME type).', 'error');
+                return;
+            }
+            if (file.size > 20 * 1024 * 1024) {
+                showStatus('验证失败：文件体积超过前端解析上限 20MB.', 'error');
+                return;
+            }
+
+            State.file = file;
+            UI.fileMeta.innerHTML = `<span style="color:#2b6cb0; font-weight:600;">已锁定目标: ${file.name} (${(file.size/1024/1024).toFixed(2)} MB)</span>`;
+            
+            showStatus('正在执行 PDF 二进制数据流提取与跨页拼接...', 'info');
+            UI.btn.disabled = true;
+
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+                let textAccumulator = [];
+
+                for (let i = 1; i <= pdf.numPages; i++) {
+                    const page = await pdf.getPage(i);
+                    const content = await page.getTextContent();
+                    textAccumulator.push(content.items.map(item => item.str).join(' '));
+                }
+
+                // 扩展安全截断阈值至 60000 字符（约 15000 tokens），适配现代 LLM 的长上下文
+                State.extractedText = textAccumulator.join('\n\n').substring(0, 60000); 
+                
+                showStatus(`文本提取完成. 共 ${pdf.numPages} 页, 解析得 ${State.extractedText.length} 字符.`, 'info');
+                validateState();
+            } catch (err) {
+                showStatus(`PDF 解析器异常中断: ${err.message}`, 'error');
+            }
+        }
+
+        function validateState() {
+            const hasKey = UI.apiKey.value.trim().length > 10;
+            const hasData = State.extractedText.length > 50;
+            UI.btn.disabled = !(hasKey && hasData);
+            if(UI.btn.disabled) {
+                UI.btn.innerHTML = '🚀 初始化解析序列 (等待凭证或文档)';
+            } else {
+                UI.btn.innerHTML = '🚀 启动语义分析引擎 (Execute)';
+            }
+        }
+
+        async function executePipeline() {
+            const key = UI.apiKey.value.trim();
+            const config = API_ROUTER[State.provider];
+            const systemPrompt = PROMPTS[State.paradigm];
+            
+            // URI 规范化与端点挂载 (URI Normalization & Endpoint Mounting)
+            let rawBaseUrl = UI.gateway.value.trim() || config.baseUrl;
+            // 剥离尾部斜杠或可能误填的全路径以确保刚性标准的拼接
+            if (rawBaseUrl.endsWith('/')) rawBaseUrl = rawBaseUrl.slice(0, -1);
+            if (rawBaseUrl.endsWith('/chat/completions')) rawBaseUrl = rawBaseUrl.replace('/chat/completions', '');
+            const targetUrl = rawBaseUrl + '/chat/completions';
+            
+            UI.btn.disabled = true;
+            UI.btn.innerHTML = `<div class="spinner"></div> 正在通过 ${State.provider.toUpperCase()} 进行神经网络推理...`;
+            UI.result.style.display = 'none';
+            showStatus('正在将序列化文本发送至推断集群...', 'info');
+
+            try {
+                const payload = {
+                    model: config.model,
+                    messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: `以下为文献内容提取片段：\n\n${State.extractedText}` }
+                    ],
+                    temperature: 0.3, // 低温度确保严谨性和稳定性
+                    max_tokens: 4096  // 允许详细输出
+                };
+
+                const response = await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${key}`
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorObj = await response.json().catch(() => ({}));
+                    throw new Error(errorObj.error?.message || `HTTP状态异常 ${response.status}`);
+                }
+
+                const data = await response.json();
+                const resultText = data.choices[0].message.content;
+                const tokens = data.usage;
+
+                // 缓存本体数据源以供序列化
+                State.rawMarkdown = resultText;
+
+                // 使用 marked.js 将 Markdown 编译为 HTML
+                UI.output.innerHTML = marked.parse(resultText);
+                UI.result.style.display = 'block';
+                
+                // 显示 Token 消耗监控
+                let metricsHTML = `<div class="metrics">
+                    模型: ${config.model} | 
+                    输入负载: ${tokens.prompt_tokens} tokens | 
+                    输出生成: ${tokens.completion_tokens} tokens | 
+                    总计: ${tokens.total_tokens} tokens
+                </div>`;
+                showStatus(`推理计算已完成。${metricsHTML}`, 'info');
+
+            } catch (err) {
+                showStatus(`API 连接协议中断 (Pipeline Failure): ${err.message}`, 'error');
+            } finally {
+                validateState();
+            }
+        }
+
+        function showStatus(msg, type) {
+            UI.status.style.display = 'block';
+            UI.status.className = `status-bar status-${type}`;
+            UI.status.innerHTML = type === 'error' ? `🚨 ${msg}` : `ℹ️ ${msg}`;
+        }
+
+        // --- 数据持久化与格式序列化模块 (Data Persistence & Serialization Paradigm) ---
+        function exportDocument(format) {
+            if (!State.rawMarkdown) {
+                showStatus('序列化异常：内存中无有效的本体数据 (No ontological data available).', 'error');
+                return;
+            }
+
+            // 构建统一的文件名规范
+            const baseFileName = State.file ? State.file.name.replace(/\.[^/.]+$/, "") : "Document";
+            const filename = `${baseFileName}_Synthesis_Report`;
+
+            if (format === 'md' || format === 'txt') {
+                // 同构数据直接转储 (Isomorphic Data Dumping)
+                const mimeType = format === 'md' ? 'text/markdown' : 'text/plain';
+                const blob = new Blob([State.rawMarkdown], { type: mimeType });
+                downloadBlob(blob, `${filename}.${format}`);
+            } 
+            else if (format === 'word') {
+                // DOM结构逆向映射 MS Office XML Schema (DOM-to-XML Schema Mapping)
+                // 注入 UTF-8 BOM 以确保跨语言编码严密性
+                const header = "<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>Academic Report</title></head><body>";
+                const footer = "</body></html>";
+                const html = header + document.getElementById('markdownOutput').innerHTML + footer;
+                const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
+                downloadBlob(blob, `${filename}.doc`);
+            }
+            else if (format === 'pdf') {
+                // 客户端画布光栅化渲染 (Client-side Canvas Rasterization)
+                const element = document.getElementById('markdownOutput');
+                const opt = {
+                    margin:       15,
+                    filename:     `${filename}.pdf`,
+                    image:        { type: 'jpeg', quality: 0.98 },
+                    html2canvas:  { scale: 2, useCORS: true },
+                    jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
+                };
+                showStatus('正在执行 PDF 光栅化渲染队列 (Rasterization in progress)...', 'info');
+                html2pdf().set(opt).from(element).save().then(() => {
+                    showStatus('PDF 序列化完成 (PDF Exported successfully).', 'info');
+                }).catch(err => {
+                    showStatus(`PDF 渲染链路中断: ${err.message}`, 'error');
+                });
+            }
+        }
+
+        // 二进制大对象触发器 (Blob Trigger)
+        function downloadBlob(blob, filename) {
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+            showStatus(`文件 ${filename} 持久化流转成功.`, 'info');
+        }
+
+        // Boot
+        init();
+    </script>
+</body>
+</html>
